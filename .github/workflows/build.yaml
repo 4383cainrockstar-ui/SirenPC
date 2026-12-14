@@ -79,6 +79,13 @@ jobs:
         working-directory: ${{ steps.locate.outputs.dir }}
         run: node build/pack.js
 
+      - name: Build the installer
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: |
+          npm run installer
+          Get-ChildItem dist-installer
+          Copy-Item "dist-installer/Siren-Setup.exe" "$env:GITHUB_WORKSPACE/Siren-Setup.exe" -Force
+
       - name: Zip it
         working-directory: ${{ steps.locate.outputs.dir }}
         run: |
@@ -91,7 +98,10 @@ jobs:
           tag_name: windows-latest
           name: Siren for Windows
           body: |
-            Download **Siren-Windows.zip**, unzip it anywhere and run **Siren.exe**.
-            Updating: just replace the folder. Your library lives in %APPDATA%\Siren and is untouched.
-          files: Siren-Windows.zip
+            **Siren-Setup.exe**: double-click to install (no admin needed). It adds a Start menu and desktop shortcut. Run a newer Setup over it to update.
+            **Siren-Windows.zip**: portable, unzip anywhere and run Siren.exe.
+            Your library lives in %APPDATA%\Siren and is never touched by installing or updating.
+          files: |
+            Siren-Setup.exe
+            Siren-Windows.zip
           make_latest: false
