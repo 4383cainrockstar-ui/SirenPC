@@ -1,0 +1,97 @@
+name: Build Siren for Windows
+
+# Works two ways, same as the Android apps:
+#  1) Upload SirenPC.zip to the repo as-is (the workflow unzips the newest zip and builds it)
+#  2) Commit the extracted project (main/main.js at the repo root)
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: siren-pc-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Locate project (unzips the newest uploaded zip if needed)
+        id: locate
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path 'main/main.js') {
+            "dir=$PWD" >> $env:GITHUB_OUTPUT
+            Write-Host 'Building the extracted project at the repo root'
+            exit 0
+          }
+          $zip = $null
+          foreach ($f in (git log --diff-filter=AM --name-only --format= -- '*.zip' '**/*.zip')) {
+            if ($f -and (Test-Path $f)) { $zip = $f; break }
+          }
+          if (-not $zip) {
+            $z = Get-ChildItem -Recurse -Filter *.zip -File | Where-Object { $_.FullName -notmatch '\\\.git\\' } | Select-Object -First 1
+            if ($z) { $zip = $z.FullName }
+          }
+          if (-not $zip) { Write-Error 'No project (main/main.js) or zip found in the repo'; exit 1 }
+          Write-Host "Using zip: $zip"
+          $dest = Join-Path $env:RUNNER_TEMP 'src'
+          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+          Expand-Archive -Path $zip -DestinationPath $dest -Force
+          $pkg = Get-ChildItem -Path $dest -Recurse -Filter package.json -File |
+            Where-Object { $_.FullName -notmatch 'node_modules' -and (Test-Path (Join-Path $_.DirectoryName 'main/main.js')) } |
+            Select-Object -First 1
+          if (-not $pkg) { Write-Error 'The zip does not contain the Siren project (package.json + main/main.js)'; exit 1 }
+          "dir=$($pkg.DirectoryName)" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: npm install --no-audit --no-fund
+
+      - name: Fetch yt-dlp and deno
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: |
+          New-Item -ItemType Directory -Force bin | Out-Null
+          Invoke-WebRequest https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe -OutFile bin/yt-dlp.exe
+          Invoke-WebRequest https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip -OutFile deno.zip
+          Expand-Archive deno.zip -DestinationPath bin -Force
+          Remove-Item deno.zip
+          Get-ChildItem bin
+
+      - name: Package the app
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: node build/pack.js
+
+      - name: Zip it
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: |
+          Compress-Archive -Path "dist/Siren-win32-x64/*" -DestinationPath "$env:GITHUB_WORKSPACE/Siren-Windows.zip" -Force
+          Get-Item "$env:GITHUB_WORKSPACE/Siren-Windows.zip"
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: windows-latest
+          name: Siren for Windows
+          body: |
+            Download **Siren-Windows.zip**, unzip it anywhere and run **Siren.exe**.
+            Updating: just replace the folder. Your library lives in %APPDATA%\Siren and is untouched.
+          files: Siren-Windows.zip
+          make_latest: false
